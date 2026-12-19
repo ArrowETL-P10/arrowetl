@@ -1,0 +1,11 @@
+[package]
+name = "arrowetl"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+datafusion = "55.2"
+datafusion-table-providers-adbc = "0.15.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+adbc_core = "0.25.0"
+adbc_driver_manager = "0.25.0"
