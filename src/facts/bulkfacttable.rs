@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use datafusion::arrow::array::RecordBatch;
 
+use crate::table::Table;
 use crate::traits::{FactTable, Result, Sink};
 
 struct FactBuffer {
@@ -10,7 +11,7 @@ struct FactBuffer {
 }
 
 pub struct BulkFactTable {
-    table: String,
+    table: Table,
     sink: Arc<dyn Sink>,
     bulk_size: usize,
     buffer: Mutex<FactBuffer>,
@@ -19,7 +20,7 @@ pub struct BulkFactTable {
 impl BulkFactTable {
     pub fn new(table: impl Into<String>, sink: Arc<dyn Sink>, bulk_size: usize) -> Self {
         Self {
-            table: table.into(),
+            table: Table::streamable(table),
             sink,
             bulk_size: bulk_size.max(1),
             buffer: Mutex::new(FactBuffer {

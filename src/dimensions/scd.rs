@@ -13,6 +13,7 @@ use datafusion::{
     common::HashMap,
 };
 
+use crate::table::Table;
 use crate::traits::{Result, SCD2, Sink};
 use crate::util::apply_valid_to_updates;
 
@@ -66,7 +67,7 @@ impl PendingUpdates {
 }
 
 pub struct SlowlyChangingDimension {
-    table: String,
+    table: Table,
     lookup_converter: RowConverter,
     tracked_converter: RowConverter,
     lookup_cols: Vec<String>,
@@ -108,7 +109,7 @@ impl SlowlyChangingDimension {
         let tracked_converter = make_converter(&tracked_cols)?;
 
         Ok(Self {
-            table: table.into(),
+            table: Table::buffered(table),
             lookup_converter,
             tracked_converter,
             lookup_cols,

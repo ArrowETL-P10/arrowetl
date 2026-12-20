@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Mutex};
 
+use crate::table::Table;
 use crate::traits::{Result, Sink};
 use datafusion::arrow::array::{Array, Date32Array, Int64Array, RecordBatch};
 use datafusion::arrow::compute::concat_batches;
@@ -80,23 +81,29 @@ impl InMemorySink {
 }
 
 impl Sink for InMemorySink {
-    fn insert(&self, table: &str, batch: RecordBatch) -> Result<()> {
+    fn insert(&self, table: &Table, batch: RecordBatch) -> Result<()> {
         let mut table_map = self
             .tables
             .lock()
             .map_err(|e| format!("Failed to acquire lock: {e}"))?;
 
-        table_map.entry(table.to_string()).or_default().push(batch);
+        table_map
+            .entry(table.name().to_string())
+            .or_default()
+            .push(batch);
         Ok(())
     }
 
-    fn update_valid_to(&self, table: &str, batch: RecordBatch) -> Result<()> {
+    fn update_valid_to(&self, table: &Table, batch: RecordBatch) -> Result<()> {
         let mut table_map = self
             .updates
             .lock()
             .map_err(|e| format!("Failed to acquire lock: {e}"))?;
 
-        table_map.entry(table.to_string()).or_default().push(batch);
+        table_map
+            .entry(table.name().to_string())
+            .or_default()
+            .push(batch);
         Ok(())
     }
 

@@ -10,10 +10,11 @@ use datafusion::{
     common::HashMap,
 };
 
+use crate::table::Table;
 use crate::traits::{Dimension, Result, Sink};
 
 pub struct CachedDimension {
-    table: String,
+    table: Table,
     row_converter: RowConverter,
     lookup_cols: Vec<String>,
     sink: Arc<dyn Sink>,
@@ -47,7 +48,7 @@ impl CachedDimension {
         };
 
         Ok(Self {
-            table: table.into(),
+            table: Table::streamable(table),
             lookup_cols: lookup_cols,
             row_converter: row_converter,
             sink: sink,

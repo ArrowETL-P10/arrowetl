@@ -1,6 +1,8 @@
 use datafusion::arrow::array::Int64Array;
 use datafusion::arrow::record_batch::RecordBatch;
 
+use crate::table::Table;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Storage backend abstraction (e.g., InMemorySink, AdbcSink).
@@ -8,11 +10,11 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 /// `mpsc` channel to a dedicated writer thread) and be shared via `Arc<dyn Sink>`.
 pub trait Sink: Send + Sync {
     /// Append new dimension or fact rows to `table`.
-    fn insert(&self, table: &str, batch: RecordBatch) -> Result<()>;
+    fn insert(&self, table: &Table, batch: RecordBatch) -> Result<()>;
 
     /// Expire existing SCD Type 2 rows by updating their `validto` column.
     /// Expected batch columns: surrogate key (e.g. `pageid`) + new `validto`.
-    fn update_valid_to(&self, table: &str, batch: RecordBatch) -> Result<()>;
+    fn update_valid_to(&self, table: &Table, batch: RecordBatch) -> Result<()>;
 
     /// Commit pending writes on the underlying connection.
     fn commit(&self) -> Result<()>;
