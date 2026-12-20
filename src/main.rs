@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use arrowetl::facts::BulkFactTable;
+use arrowetl::merge_join::{MergeJoinSpec, merge_join};
 use arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink};
 use arrowetl::traits::{Dimension, DimensionReader, FactTable, Result, SCD2, Sink};
 use chrono::{Datelike, NaiveDate};
@@ -110,7 +111,9 @@ fn postgres_config_from_env() -> PostgresConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let ctx = SessionContext::new();
+    let config =
+        SessionConfig::new().set_usize("datafusion.execution.target_partitions", 1);
+    let ctx = SessionContext::new_with_config(config);
 
     ctx.register_parquet(
         "downloadlog",
@@ -221,25 +224,29 @@ async fn main() -> Result<()> {
     ]));
     let facttbl = BulkFactTable::new("testresults", sink.clone(), 250_000);
 
-    let df = ctx
+    let left_df = ctx
         .sql(
-            "SELECT d.localfile, d.url, d.serverversion, d.size, d.downloaddate, \
-                    d.lastmoddate, t.test, t.errors \
-             FROM downloadlog d \
-             JOIN testresults t ON d.localfile = t.localfile \
-             ORDER BY d.localfile, t.test",
+            "SELECT d.localfile, d.url, d.serverversion, d.size, \
+                    d.downloaddate, d.lastmoddate \
+             FROM downloadlog d",
         )
         .await?;
-
-    let mut stream = df.execute_stream().await?;
+    let right_df = ctx
+        .sql(
+            "SELECT t.localfile, t.test, t.errors \
+             FROM testresults t",
+        )
+        .await?;
+    let left_stream = left_df.execute_stream().await?;
+    let right_stream = right_df.execute_stream().await?;
     let mut date_cache: HashMap<String, DateInfo> = HashMap::new();
 
-    while let Some(batch) = stream.next().await {
-        let batch = batch?;
-        let batch = normalize_string_columns(&batch)?;
+    let mut process_batch = |batch_ref: &RecordBatch| -> Result<()> {
+        let batch = normalize_string_columns(batch_ref)?;
+        let batch = batch.project(&[1, 2, 3, 4, 5, 7, 8])?;
         let num_rows = batch.num_rows();
         if num_rows == 0 {
-            continue;
+            return Ok(());
         }
 
         let url_array = col(&batch, "url")?;
@@ -329,6 +336,14 @@ async fn main() -> Result<()> {
             ],
         )?;
         facttbl.insert(fact_batch)?;
+        Ok(())
+    };
+
+    let join_spec = MergeJoinSpec::inner(["localfile"], ["localfile"]);
+    let mut joined = merge_join(left_stream, right_stream, &join_spec)?;
+    while let Some(batch) = joined.next().await {
+        let batch = batch?;
+        process_batch(&batch)?;
     }
 
     pagedim.flush()?;
