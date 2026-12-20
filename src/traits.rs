@@ -49,7 +49,7 @@ pub trait SlowlyChangingDimension: Send + Sync {
 /// Bulk fact table sink (e.g., `testresults`).
 pub trait FactTable: Send + Sync {
     /// Buffer resolved fact rows, auto-flushing to the sink when the threshold is hit.
-    fn insert(&self, batch: &RecordBatch) -> Result<()>;
+    fn insert(&self, batch: RecordBatch) -> Result<()>;
 
     /// Flush any remaining buffered fact rows to the sink.
     fn flush(&self) -> Result<()>;
