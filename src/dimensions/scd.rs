@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use datafusion::{
     arrow::{
         array::{
-            ArrayRef, Date32Array, Date32Builder, Int64Array, Int64Builder, RecordBatch,
+            Array, ArrayRef, Date32Array, Date32Builder, Int64Array, Int64Builder, RecordBatch,
             UInt32Array,
         },
         compute::take,
@@ -14,6 +14,7 @@ use datafusion::{
 };
 
 use crate::traits::{Result, SCD2, Sink};
+use crate::util::apply_valid_to_updates;
 
 struct ActiveEntry {
     key: i64,
@@ -306,20 +307,73 @@ impl SCD2 for SlowlyChangingDimension {
     }
 
     fn flush(&self) -> Result<()> {
+        let updates_batch = {
+            let mut update_buffer = self
+                .update_buffer
+                .lock()
+                .map_err(|_| "Update buffer lock poisoned")?;
+            update_buffer.take_batch(&self.key_col, &self.valid_to_col)?
+        };
+
+        let mut pending_updates = HashMap::new();
+        if let Some(updates) = updates_batch {
+            let keys = updates
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or("update key column must be Int64")?;
+            let valid_tos = updates
+                .column(1)
+                .as_any()
+                .downcast_ref::<Date32Array>()
+                .ok_or("update validto column must be Date32")?;
+            for i in 0..keys.len() {
+                if !keys.is_null(i) && !valid_tos.is_null(i) {
+                    pending_updates.insert(keys.value(i), valid_tos.value(i));
+                }
+            }
+        }
+
         let mut insert_buffer = self
             .insert_buffer
             .lock()
             .map_err(|_| "Insert buffer lock poisoned")?;
-        for batch in insert_buffer.drain(..) {
-            self.sink.insert(&self.table, batch)?;
+        if pending_updates.is_empty() {
+            for batch in insert_buffer.drain(..) {
+                self.sink.insert(&self.table, batch)?;
+            }
+            return Ok(());
         }
 
-        let mut update_buffer = self
-            .update_buffer
-            .lock()
-            .map_err(|_| "Update buffer lock poisoned")?;
-        if let Some(updates) = update_buffer.take_batch(&self.key_col, &self.valid_to_col)? {
-            self.sink.update_valid_to(&self.table, updates)?;
+        for batch in insert_buffer.drain(..) {
+            let finalized = apply_valid_to_updates(
+                &batch,
+                &self.key_col,
+                &self.valid_to_col,
+                &mut pending_updates,
+            )?;
+            self.sink.insert(&self.table, finalized)?;
+        }
+
+        if !pending_updates.is_empty() {
+            let mut keys = Int64Builder::with_capacity(pending_updates.len());
+            let mut valid_tos = Date32Builder::with_capacity(pending_updates.len());
+            for (key, valid_to) in pending_updates {
+                keys.append_value(key);
+                valid_tos.append_value(valid_to);
+            }
+            let schema = Arc::new(Schema::new(vec![
+                Field::new(&self.key_col, DataType::Int64, false),
+                Field::new(&self.valid_to_col, DataType::Date32, false),
+            ]));
+            let batch = RecordBatch::try_new(
+                schema,
+                vec![
+                    Arc::new(keys.finish()) as ArrayRef,
+                    Arc::new(valid_tos.finish()) as ArrayRef,
+                ],
+            )?;
+            self.sink.update_valid_to(&self.table, batch)?;
         }
 
         Ok(())
@@ -433,7 +487,7 @@ mod tests {
 
         dim.flush().unwrap();
 
-        // Check inserted version 2 row
+        // Version 1 is finalized in place with validto = 200; version 2 stays open
         let inserted = sink.inserted_batches("pagedim");
         assert_eq!(inserted.len(), 2);
         let v2_versions = inserted[1]
@@ -451,23 +505,14 @@ mod tests {
         assert_eq!(v2_versions.values(), &[2]);
         assert!(v2_valid_tos.is_null(0));
 
-        // Check expiration batch closed out old key 1 with day 200
-        let updates = sink.updated_batches("pagedim");
-        assert_eq!(updates.len(), 1);
-        let old_keys = updates[0]
-            .column_by_name("pageid")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap();
-        let closed_at = updates[0]
+        let v1_valid_tos = inserted[0]
             .column_by_name("validto")
             .unwrap()
             .as_any()
             .downcast_ref::<Date32Array>()
             .unwrap();
-        assert_eq!(old_keys.values(), &[1]);
-        assert_eq!(closed_at.values(), &[200]);
+        assert_eq!(v1_valid_tos.values(), &[200]);
+        assert!(sink.updated_batches("pagedim").is_empty());
     }
 
     #[test]
@@ -492,6 +537,31 @@ mod tests {
             .downcast_ref::<Int64Array>()
             .unwrap();
         assert_eq!(second_version.values(), &[2]);
+
+        let first_valid_tos = inserted[0]
+            .column_by_name("validto")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Date32Array>()
+            .unwrap();
+        assert_eq!(first_valid_tos.values(), &[200]);
+        assert!(sink.updated_batches("pagedim").is_empty());
+    }
+
+    #[test]
+    fn flush_falls_back_to_update_for_rows_not_in_insert_buffer() {
+        let (dim, sink) = make_dim(Some("pageid"));
+
+        let initial = make_batch(vec!["/home"], vec!["s1"], vec![100]);
+        assert_eq!(dim.ensure(&initial).unwrap().values(), &[1]);
+        dim.flush().unwrap();
+
+        let updated = make_batch(vec!["/home"], vec!["s2"], vec![200]);
+        assert_eq!(dim.ensure(&updated).unwrap().values(), &[2]);
+        dim.flush().unwrap();
+
+        let inserted = sink.inserted_batches("pagedim");
+        assert_eq!(inserted.len(), 2);
 
         let updates = sink.updated_batches("pagedim");
         assert_eq!(updates.len(), 1);
