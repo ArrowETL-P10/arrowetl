@@ -10,7 +10,7 @@ use datafusion::common::HashMap as ArrowHashMap;
 
 use crate::table::Table;
 use crate::traits::{Result, Sink};
-use crate::util::apply_valid_to_updates;
+use crate::util::{apply_valid_to_updates, is_identifier};
 
 struct BufferedTable {
     batches: Vec<RecordBatch>,
@@ -38,10 +38,7 @@ impl CsvSink {
     }
 
     fn table_path(&self, name: &str) -> Result<PathBuf> {
-        if !name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-        {
+        if !is_identifier(name) {
             return Err(format!("invalid table name {name:?} for CSV sink").into());
         }
         Ok(self.directory.join(format!("{name}.csv")))

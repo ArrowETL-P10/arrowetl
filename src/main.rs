@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use arrowetl::facts::BulkFactTable;
-use arrowetl::sinks::InMemorySink;
-use arrowetl::traits::{Dimension, FactTable, Result, SCD2, Sink};
+use arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink};
+use arrowetl::traits::{Dimension, DimensionReader, FactTable, Result, SCD2, Sink};
 use chrono::{Datelike, NaiveDate};
 use datafusion::arrow::array::{
     ArrayRef, Date32Array, Int32Array, RecordBatch, StringArray, StringBuilder,
@@ -95,6 +95,19 @@ fn normalize_string_columns(batch: &RecordBatch) -> Result<RecordBatch> {
     Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?)
 }
 
+fn postgres_config_from_env() -> PostgresConfig {
+    let host = std::env::var("DW_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port = std::env::var("DW_PORT").unwrap_or_else(|_| "55433".to_string());
+    let database = std::env::var("DW_DATABASE").unwrap_or_else(|_| "pygrametl_dw".to_string());
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "postgres".to_string());
+    PostgresConfig::new(
+        format!("postgresql://{user}@{host}:{port}/{database}"),
+        "pygrametlexa",
+    )
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let ctx = SessionContext::new();
@@ -113,7 +126,29 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    let sink: Arc<dyn Sink> = Arc::new(InMemorySink::new());
+    let sink_kind = std::env::var("ETL_SINK")
+        .unwrap_or_else(|_| "memory".to_string())
+        .to_ascii_lowercase();
+    let (sink, prefill_reader): (Arc<dyn Sink>, Option<Arc<dyn DimensionReader>>) =
+        match sink_kind.as_str() {
+            "memory" | "in-memory" => (Arc::new(InMemorySink::new()), None),
+            "csv" => {
+                let dir = std::env::var("ETL_OUTPUT_DIR").unwrap_or_else(|_| "output".to_string());
+                (Arc::new(CsvSink::new(dir)?), None)
+            }
+            "postgres" | "postgresql" => {
+                let postgres = Arc::new(PostgresSink::connect(postgres_config_from_env())?);
+                let sink: Arc<dyn Sink> = postgres.clone();
+                let reader: Arc<dyn DimensionReader> = postgres;
+                (sink, Some(reader))
+            }
+            other => {
+                return Err(format!(
+                    "invalid ETL_SINK={other:?}; expected memory, csv or postgres"
+                )
+                .into());
+            }
+        };
 
     let page_schema = Arc::new(Schema::new(vec![
         Field::new("url", DataType::Utf8, false),
@@ -172,6 +207,11 @@ async fn main() -> Result<()> {
         Some(-1),
         Some("testid".to_string()),
     )?;
+
+    if let Some(reader) = &prefill_reader {
+        datedim.prefill_from(reader.as_ref())?;
+        testdim.prefill_from(reader.as_ref())?;
+    }
 
     let fact_schema = Arc::new(Schema::new(vec![
         Field::new("pageid", DataType::Int64, false),

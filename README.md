@@ -9,14 +9,21 @@ ArrowETL keeps dimension, fact, and source data in columnar `RecordBatch` form e
 - `Dimension` / `CachedDimension` — cached dimension lookups and key assignment
 - `SCD2` / `SlowlyChangingDimension` — type 2 slowly changing dimension versioning
 - `FactTable` / `BulkFactTable` — buffered fact batching
-- `Sink` / `InMemorySink` — storage abstraction and in-memory sink
+- `Sink` / `InMemorySink` / `CsvSink` / `PostgresSink` — pluggable storage targets
+- `DimensionReader` — optional read-side prefill for existing dimension state
 
 ## Example
 
-The current example reads generated parquet inputs (`data/downloadlog.parquet` and `data/testresults.parquet`), joins them with DataFusion, computes the page/date/test dimensions, and buffers fact rows into `InMemorySink`.
+The example reads generated parquet inputs (`data/downloadlog.parquet` and `data/testresults.parquet`), joins them with DataFusion, computes the page/date/test dimensions, and loads facts into the selected sink. The default is `InMemorySink`.
 
 ```bash
 cargo run --release
+
+# CSV output
+ETL_SINK=csv ETL_OUTPUT_DIR=output cargo run --release
+
+# PostgreSQL (DW_HOST, DW_PORT, DW_DATABASE, USERNAME; pygrametlexa schema)
+ETL_SINK=postgres cargo run --release
 ```
 
 ## Tests
@@ -25,4 +32,4 @@ cargo run --release
 cargo test
 ```
 
-The tests use in-memory batches and sinks; no database is required.
+Tests run without external services.

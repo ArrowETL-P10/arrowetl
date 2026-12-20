@@ -5,6 +5,15 @@ use datafusion::arrow::array::{Array, ArrayRef, Date32Array, Date32Builder, Int6
 use crate::traits::Result;
 use datafusion::common::HashMap;
 
+/// SQL/table identifiers used by the ETL are simple lowercase names.
+/// Reject anything else before interpolating into SQL or file paths.
+pub(crate) fn is_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 /// Apply `key -> validto` updates to a batch's `validto` column.
 /// Keys consumed from `updates` are removed; unmatched keys remain in the map.
 pub(crate) fn apply_valid_to_updates(

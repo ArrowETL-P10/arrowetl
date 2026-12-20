@@ -5,6 +5,17 @@ use crate::table::Table;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Read access to existing dimension rows for cache prefill.
+pub trait DimensionReader: Send + Sync {
+    /// The returned batch must contain `lookup_cols` and `key_col` as Int64.
+    fn read_dimension(
+        &self,
+        table: &Table,
+        lookup_cols: &[String],
+        key_col: &str,
+    ) -> Result<RecordBatch>;
+}
+
 /// Storage backend abstraction (e.g., InMemorySink, AdbcSink).
 /// Takes `&self` so implementations can use interior mutability (`Mutex` or an
 /// `mpsc` channel to a dedicated writer thread) and be shared via `Arc<dyn Sink>`.

@@ -534,6 +534,7 @@ dependencies = [
  "chrono",
  "datafusion",
  "datafusion-table-providers-adbc",
+ "datafusion-table-providers-common",
  "futures",
  "tokio",
 ]
