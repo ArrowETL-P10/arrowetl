@@ -530,8 +530,10 @@ version = "0.1.0"
 dependencies = [
  "adbc_core",
  "adbc_driver_manager",
+ "chrono",
  "datafusion",
  "datafusion-table-providers-adbc",
+ "futures",
  "tokio",
 ]
 
