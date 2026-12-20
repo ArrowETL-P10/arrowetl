@@ -4,7 +4,7 @@ use std::sync::Arc;
 use arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use arrowetl::facts::BulkFactTable;
 use arrowetl::merge_join::{MergeJoinSpec, merge_join};
-use arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink};
+use arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink, ThreadedSink};
 use arrowetl::traits::{Dimension, DimensionReader, FactTable, Result, SCD2, Sink};
 use chrono::{Datelike, NaiveDate};
 use datafusion::arrow::array::{
@@ -132,7 +132,7 @@ async fn main() -> Result<()> {
     let sink_kind = std::env::var("ETL_SINK")
         .unwrap_or_else(|_| "memory".to_string())
         .to_ascii_lowercase();
-    let (sink, prefill_reader): (Arc<dyn Sink>, Option<Arc<dyn DimensionReader>>) =
+    let (base_sink, prefill_reader): (Arc<dyn Sink>, Option<Arc<dyn DimensionReader>>) =
         match sink_kind.as_str() {
             "memory" | "in-memory" => (Arc::new(InMemorySink::new()), None),
             "csv" => {
@@ -152,6 +152,7 @@ async fn main() -> Result<()> {
                 .into());
             }
         };
+    let sink: Arc<dyn Sink> = Arc::new(ThreadedSink::new(base_sink)?);
 
     let page_schema = Arc::new(Schema::new(vec![
         Field::new("url", DataType::Utf8, false),
@@ -340,8 +341,23 @@ async fn main() -> Result<()> {
     };
 
     let join_spec = MergeJoinSpec::inner(["localfile"], ["localfile"]);
-    let mut joined = merge_join(left_stream, right_stream, &join_spec)?;
-    while let Some(batch) = joined.next().await {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut joined = match merge_join(left_stream, right_stream, &join_spec) {
+            Ok(joined) => joined,
+            Err(error) => {
+                let _ = tx.send(Err(error));
+                return;
+            }
+        };
+        while let Some(batch) = joined.next().await {
+            let failed = batch.is_err();
+            if tx.send(batch).is_err() || failed {
+                break;
+            }
+        }
+    });
+    while let Some(batch) = rx.recv().await {
         let batch = batch?;
         process_batch(&batch)?;
     }
