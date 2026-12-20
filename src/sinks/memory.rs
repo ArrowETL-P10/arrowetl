@@ -26,7 +26,7 @@ impl InMemorySink {
             .unwrap_or_default()
     }
 
-    pub fn update_batches(&self, table: &str) -> Vec<RecordBatch> {
+    pub fn updated_batches(&self, table: &str) -> Vec<RecordBatch> {
         self.updates
             .lock()
             .expect("updates lock poisoned")
@@ -43,7 +43,7 @@ impl InMemorySink {
         key_col: &str,
         valid_to_col: &str,
     ) -> Result<HashMap<i64, Option<i32>>> {
-        let updates = self.update_batches(table);
+        let updates = self.updated_batches(table);
         if updates.is_empty() {
             return Ok(HashMap::new());
         }

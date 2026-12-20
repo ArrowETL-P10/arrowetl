@@ -34,9 +34,9 @@ pub trait Dimension: Send + Sync {
     fn flush(&self) -> Result<()>;
 }
 
-/// SCD Type 2 dimension (e.g., `pagedim`).
+/// SlowlyChangingDimension Type 2 dimension (e.g., `pagedim`).
 /// Tracks natural key, versioned attributes, and effective date (`lastmoddate`).
-pub trait SlowlyChangingDimension: Send + Sync {
+pub trait SCD2: Send + Sync {
     /// Compare incoming rows against active versions.
     /// Unchanged rows return existing keys; changed/new rows buffer a new version
     /// (and an expiration update for the previous active row) and return new keys.
