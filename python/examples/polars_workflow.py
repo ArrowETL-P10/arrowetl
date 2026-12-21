@@ -91,53 +91,46 @@ def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> No
     else:
         raise ValueError(f"unsupported sink {sink_kind!r}")
 
-    page = arrowetl.SlowlyChangingDimension(
-        "page",
-        ["url"],
-        ["size", "domain", "topleveldomain", "serverversion", "server"],
-        "validfrom",
-        "validto",
-        "version",
-        PAGE_SCHEMA,
-        sink,
-        key="pageid",
-    )
-    dates = arrowetl.CachedDimension("date", ["date"], DATE_SCHEMA, sink, key="dateid")
-    tests = arrowetl.CachedDimension(
-        "test",
-        ["testname"],
-        TEST_SCHEMA,
-        sink,
-        key="testid",
-        default_id=-1,
-    )
-    facts = arrowetl.BulkFactTable("testresults", sink, batch_rows=250_000)
+    with arrowetl.Workflow(sink) as w:
+        page = w.slowly_changing_dimension(
+            "page",
+            ["url"],
+            ["size", "domain", "topleveldomain", "serverversion", "server"],
+            "validfrom",
+            "validto",
+            "version",
+            PAGE_SCHEMA,
+            key="pageid",
+        )
+        dates = w.cached_dimension("date", ["date"], DATE_SCHEMA, key="dateid")
+        tests = w.cached_dimension(
+            "test",
+            ["testname"],
+            TEST_SCHEMA,
+            key="testid",
+            default_id=-1,
+        )
+        facts = w.bulk_fact_table("testresults", batch_rows=250_000)
 
-    if sink_kind == "postgres":
-        dates.prefill_from(sink)
-        tests.prefill_from(sink)
+        if sink_kind == "postgres":
+            dates.prefill_from(sink)
+            tests.prefill_from(sink)
 
-    for frame in transform(data_dir).collect_batches(
-        chunk_size=batch_size,
-        maintain_order=True,
-        engine="streaming",
-    ):
-        for batch in frame.to_arrow().to_batches():
-            page_ids = page.ensure(batch)
-            date_ids = dates.ensure(batch)
-            test_ids = tests.lookup(batch)
+        for frame in transform(data_dir).collect_batches(
+            chunk_size=batch_size,
+            maintain_order=True,
+            engine="streaming",
+        ):
+            for batch in frame.to_arrow().to_batches():
+                page_ids = page.ensure(batch)
+                date_ids = dates.ensure(batch)
+                test_ids = tests.lookup(batch)
 
-            fact_batch = pa.RecordBatch.from_arrays(
-                [page_ids, test_ids, date_ids, batch.column("errors")],
-                schema=FACT_SCHEMA,
-            )
-            facts.insert(fact_batch)
-
-    page.flush()
-    dates.flush()
-    tests.flush()
-    facts.flush()
-    sink.commit()
+                fact_batch = pa.RecordBatch.from_arrays(
+                    [page_ids, test_ids, date_ids, batch.column("errors")],
+                    schema=FACT_SCHEMA,
+                )
+                facts.insert(fact_batch)
 
 
 class CliArgs(argparse.Namespace):

@@ -57,8 +57,13 @@ Run the full Polars workflow against the generated Parquet inputs:
   - `ensure(batch)` returns a PyArrow `Int64Array`; `flush()`
 - `BulkFactTable(name, sink, *, batch_rows=250_000)`
   - `insert(batch)`, `flush()`
+- `Workflow(sink)` context manager:
+  - `cached_dimension(...)`, `slowly_changing_dimension(...)`, `bulk_fact_table(...)`
+  - flushes registered tables in creation order and commits the sink on normal exit; does not commit on exception.
 
 Dimension methods accept a wider transformed `pyarrow.RecordBatch` and select
 their configured schema columns internally (casting compatible Arrow types such
 as Polars `LargeUtf8` to the schema's `Utf8`). Sinks are wrapped in a background
-writer thread; call `sink.commit()` after flushing dimensions and facts.
+writer thread. `Workflow` flushes and commits automatically on normal exit; when
+using raw dimension/fact objects directly, call `flush()` on each and then
+`sink.commit()`.

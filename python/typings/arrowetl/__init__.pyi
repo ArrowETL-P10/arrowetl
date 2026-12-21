@@ -1,3 +1,4 @@
+from types import TracebackType
 from typing import Sequence, TypeAlias
 
 import pyarrow as pa
@@ -64,3 +65,37 @@ class BulkFactTable:
     ) -> None: ...
     def insert(self, batch: pa.RecordBatch) -> None: ...
     def flush(self) -> None: ...
+
+class Workflow:
+    def __init__(self, sink: _Sink) -> None: ...
+    def __enter__(self) -> Workflow: ...
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool: ...
+    def cached_dimension(
+        self,
+        name: str,
+        lookup_cols: Sequence[str],
+        schema: pa.Schema,
+        *,
+        key: str | None = None,
+        default_id: int | None = None,
+    ) -> CachedDimension: ...
+    def slowly_changing_dimension(
+        self,
+        name: str,
+        lookup_cols: Sequence[str],
+        tracked_cols: Sequence[str],
+        valid_from: str,
+        valid_to: str,
+        version: str,
+        schema: pa.Schema,
+        *,
+        key: str | None = None,
+    ) -> SlowlyChangingDimension: ...
+    def bulk_fact_table(
+        self, name: str, *, batch_rows: int = 250_000
+    ) -> BulkFactTable: ...

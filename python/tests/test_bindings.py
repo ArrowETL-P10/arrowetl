@@ -115,6 +115,32 @@ def test_memory_sink_runs_with_threaded_writer():
     sink.commit()
 
 
+def test_workflow_flushes_and_commits_on_exit(tmp_path: Path):
+    sink = arrowetl.CsvSink(str(tmp_path))
+    dim_schema = pa.schema([pa.field("testname", pa.string(), nullable=False)])
+
+    with arrowetl.Workflow(sink) as workflow:
+        dim = workflow.cached_dimension("test", ["testname"], dim_schema, key="testid")
+        batch = pa.record_batch([pa.array(["t1"])], schema=dim_schema)
+        assert dim.ensure(batch).to_pylist() == [1]
+
+    assert (tmp_path / "test.csv").read_text() == "testid,testname\n1,t1\n"
+
+
+def test_workflow_does_not_commit_on_exception(tmp_path: Path):
+    sink = arrowetl.CsvSink(str(tmp_path))
+    dim_schema = pa.schema([pa.field("testname", pa.string(), nullable=False)])
+
+    with pytest.raises(RuntimeError):
+        with arrowetl.Workflow(sink) as workflow:
+            dim = workflow.cached_dimension("test", ["testname"], dim_schema)
+            batch = pa.record_batch([pa.array(["t1"])], schema=dim_schema)
+            dim.ensure(batch)
+            raise RuntimeError("boom")
+
+    assert not (tmp_path / "test.csv").exists()
+
+
 def test_errors_are_reported_as_arrowetl_error(tmp_path: Path):
     sink = arrowetl.CsvSink(str(tmp_path))
     schema = pa.schema([pa.field("testname", pa.string(), nullable=False)])

@@ -1,5 +1,6 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ::arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use ::arrowetl::facts::BulkFactTable;
@@ -163,6 +164,156 @@ impl PyInMemorySink {
     fn commit(&self, py: Python<'_>) -> PyResult<()> {
         let sink = self.sink.clone();
         py.detach(move || sink.commit()).map_err(to_py_err)
+    }
+}
+
+enum WorkflowEntry {
+    CachedDimension(Arc<CachedDimension>),
+    SlowlyChangingDimension(Arc<SlowlyChangingDimension>),
+    BulkFactTable(Arc<BulkFactTable>),
+}
+
+impl WorkflowEntry {
+    fn flush(&self) -> EtlResult<()> {
+        match self {
+            Self::CachedDimension(dimension) => DimensionTrait::flush(dimension.as_ref()),
+            Self::SlowlyChangingDimension(dimension) => Scd2Trait::flush(dimension.as_ref()),
+            Self::BulkFactTable(facts) => FactTableTrait::flush(facts.as_ref()),
+        }
+    }
+}
+
+/// Context manager for a single-sink ETL workflow.
+///
+/// Dimensions and fact tables created through a `Workflow` share its sink and
+/// are flushed before the sink is committed when the `with` block exits
+/// normally. On exceptions, the workflow does not commit.
+#[pyclass(name = "Workflow")]
+struct PyWorkflow {
+    sink: Arc<dyn Sink>,
+    entries: Mutex<Vec<WorkflowEntry>>,
+    finished: AtomicBool,
+}
+
+#[pymethods]
+impl PyWorkflow {
+    #[new]
+    fn new(sink: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let (sink, _) = extract_sink(sink)?;
+        Ok(Self {
+            sink,
+            entries: Mutex::new(Vec::new()),
+            finished: AtomicBool::new(false),
+        })
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_value: Option<&Bound<'_, PyAny>>,
+        _traceback: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        if exc_type.is_some() {
+            self.finished.store(true, Ordering::SeqCst);
+            return Ok(false);
+        }
+        if self.finished.swap(true, Ordering::SeqCst) {
+            return Ok(false);
+        }
+
+        let entries: Vec<WorkflowEntry> = self
+            .entries
+            .lock()
+            .map_err(|_| ArrowEtlError::new_err("workflow lock poisoned"))?
+            .drain(..)
+            .collect();
+        let sink = self.sink.clone();
+        py.detach(move || {
+            for entry in &entries {
+                entry.flush()?;
+            }
+            sink.commit()
+        })
+        .map_err(to_py_err)?;
+        Ok(false)
+    }
+
+    /// Create and register a cached Type 1 dimension using this workflow's sink.
+    #[pyo3(signature = (name, lookup_cols, schema, *, key=None, default_id=None))]
+    fn cached_dimension(
+        &self,
+        name: String,
+        lookup_cols: Vec<String>,
+        schema: &Bound<'_, PyAny>,
+        key: Option<String>,
+        default_id: Option<i64>,
+    ) -> PyResult<PyCachedDimension> {
+        let schema = extract_schema(schema)?;
+        let dimension = CachedDimension::new(
+            name,
+            lookup_cols,
+            schema.as_ref(),
+            self.sink.clone(),
+            default_id,
+            key,
+        )
+        .map_err(to_py_err)?;
+        let inner = Arc::new(dimension);
+        self.entries
+            .lock()
+            .map_err(|_| ArrowEtlError::new_err("workflow lock poisoned"))?
+            .push(WorkflowEntry::CachedDimension(inner.clone()));
+        Ok(PyCachedDimension { inner, schema })
+    }
+
+    /// Create and register an SCD Type 2 dimension using this workflow's sink.
+    #[pyo3(signature = (name, lookup_cols, tracked_cols, valid_from, valid_to, version, schema, *, key=None))]
+    fn slowly_changing_dimension(
+        &self,
+        name: String,
+        lookup_cols: Vec<String>,
+        tracked_cols: Vec<String>,
+        valid_from: String,
+        valid_to: String,
+        version: String,
+        schema: &Bound<'_, PyAny>,
+        key: Option<String>,
+    ) -> PyResult<PySlowlyChangingDimension> {
+        let schema = extract_schema(schema)?;
+        let dimension = SlowlyChangingDimension::new(
+            name,
+            lookup_cols,
+            tracked_cols,
+            valid_from,
+            valid_to,
+            version,
+            schema.as_ref(),
+            self.sink.clone(),
+            key,
+        )
+        .map_err(to_py_err)?;
+        let inner = Arc::new(dimension);
+        self.entries
+            .lock()
+            .map_err(|_| ArrowEtlError::new_err("workflow lock poisoned"))?
+            .push(WorkflowEntry::SlowlyChangingDimension(inner.clone()));
+        Ok(PySlowlyChangingDimension { inner, schema })
+    }
+
+    /// Create and register a buffered bulk fact table using this workflow's sink.
+    #[pyo3(signature = (name, *, batch_rows=250_000))]
+    fn bulk_fact_table(&self, name: String, batch_rows: usize) -> PyResult<PyBulkFactTable> {
+        let inner = Arc::new(BulkFactTable::new(name, self.sink.clone(), batch_rows));
+        self.entries
+            .lock()
+            .map_err(|_| ArrowEtlError::new_err("workflow lock poisoned"))?
+            .push(WorkflowEntry::BulkFactTable(inner.clone()));
+        Ok(PyBulkFactTable { inner })
     }
 }
 
@@ -345,6 +496,7 @@ fn arrowetl_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPostgresSink>()?;
     m.add_class::<PyCsvSink>()?;
     m.add_class::<PyInMemorySink>()?;
+    m.add_class::<PyWorkflow>()?;
     m.add_class::<PyCachedDimension>()?;
     m.add_class::<PySlowlyChangingDimension>()?;
     m.add_class::<PyBulkFactTable>()?;
