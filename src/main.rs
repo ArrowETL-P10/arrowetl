@@ -1,15 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use arrowetl::batch::{BatchBuilder, RecordBatchExt};
 use arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use arrowetl::facts::BulkFactTable;
 use arrowetl::merge_join::{MergeJoinSpec, merge_join};
 use arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink, ThreadedSink};
 use arrowetl::traits::{Dimension, DimensionReader, FactTable, Result, SCD2, Sink};
 use chrono::{Datelike, NaiveDate};
-use datafusion::arrow::array::{
-    ArrayRef, Date32Array, Int32Array, RecordBatch, StringArray, StringBuilder,
-};
+use datafusion::arrow::array::{ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::prelude::*;
@@ -50,22 +49,6 @@ fn date_info(cache: &mut HashMap<String, DateInfo>, value: &str) -> Result<DateI
     Ok(info)
 }
 
-fn string_col<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray> {
-    let array = batch
-        .column_by_name(name)
-        .ok_or_else(|| format!("missing column {name}"))?;
-    array
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .ok_or_else(|| format!("column {name} must be Utf8").into())
-}
-
-fn col<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a ArrayRef> {
-    batch
-        .column_by_name(name)
-        .ok_or_else(|| format!("missing column {name}").into())
-}
-
 fn normalize_string_columns(batch: &RecordBatch) -> Result<RecordBatch> {
     let schema = batch.schema();
     let mut fields = Vec::with_capacity(schema.fields().len());
@@ -93,7 +76,10 @@ fn normalize_string_columns(batch: &RecordBatch) -> Result<RecordBatch> {
     if !changed {
         return Ok(batch.clone());
     }
-    Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?)
+    Ok(RecordBatch::try_new(
+        Arc::new(Schema::new(fields)),
+        columns,
+    )?)
 }
 
 fn postgres_config_from_env() -> PostgresConfig {
@@ -111,8 +97,7 @@ fn postgres_config_from_env() -> PostgresConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config =
-        SessionConfig::new().set_usize("datafusion.execution.target_partitions", 1);
+    let config = SessionConfig::new().set_usize("datafusion.execution.target_partitions", 1);
     let ctx = SessionContext::new_with_config(config);
 
     ctx.register_parquet(
@@ -250,93 +235,80 @@ async fn main() -> Result<()> {
             return Ok(());
         }
 
-        let url_array = col(&batch, "url")?;
-        let url = string_col(&batch, "url")?;
-        let serverversion = string_col(&batch, "serverversion")?;
-        let downloaddate = string_col(&batch, "downloaddate")?;
-        let lastmoddate = string_col(&batch, "lastmoddate")?;
-        let test_array = col(&batch, "test")?;
-        let size_array = col(&batch, "size")?;
-        let errors_array = col(&batch, "errors")?;
+        let url = batch.str_column("url")?;
+        let serverversion = batch.str_column("serverversion")?;
+        let downloaddate = batch.str_column("downloaddate")?;
+        let lastmoddate = batch.str_column("lastmoddate")?;
 
-        let mut domains = StringBuilder::with_capacity(num_rows, num_rows * 24);
-        let mut topleveldomains = StringBuilder::with_capacity(num_rows, num_rows * 4);
-        let mut servers = StringBuilder::with_capacity(num_rows, num_rows * 16);
+        let date_rows: Vec<(DateInfo, DateInfo)> = (0..num_rows)
+            .map(|row_idx| {
+                let lastmod = date_info(&mut date_cache, lastmoddate.value(row_idx))?;
+                let download = date_info(&mut date_cache, downloaddate.value(row_idx))?;
+                Ok((lastmod, download))
+            })
+            .collect::<Result<_>>()?;
 
-        let mut validfrom_days = Vec::with_capacity(num_rows);
-        let mut date_days = Vec::with_capacity(num_rows);
-        let mut days = Vec::with_capacity(num_rows);
-        let mut months = Vec::with_capacity(num_rows);
-        let mut years = Vec::with_capacity(num_rows);
-        let mut weeks = Vec::with_capacity(num_rows);
-        let mut weekyears = Vec::with_capacity(num_rows);
+        let (domains, topleveldomains): (Vec<&str>, Vec<&str>) = url
+            .iter()
+            .map(|value| {
+                let url_value = value.unwrap_or("");
+                let domain = url_value.rsplit('/').nth(1).unwrap_or("");
+                (domain, domain.rsplit('.').next().unwrap_or(domain))
+            })
+            .unzip();
+        let servers: Vec<&str> = serverversion
+            .iter()
+            .map(|value| {
+                let serverversion_value = value.unwrap_or("");
+                serverversion_value
+                    .split('/')
+                    .next()
+                    .unwrap_or(serverversion_value)
+            })
+            .collect();
 
-        for row_idx in 0..num_rows {
-            let url_value = url.value(row_idx);
-            let domaininfo = url_value.rsplit('/').nth(1).unwrap_or("");
-            let topleveldomain = domaininfo.rsplit('.').next().unwrap_or(domaininfo);
-            let serverversion_value = serverversion.value(row_idx);
-            let server = serverversion_value
-                .split('/')
-                .next()
-                .unwrap_or(serverversion_value);
-
-            domains.append_value(domaininfo);
-            topleveldomains.append_value(topleveldomain);
-            servers.append_value(server);
-
-            let lastmod = date_info(&mut date_cache, lastmoddate.value(row_idx))?;
-            validfrom_days.push(lastmod.days);
-
-            let download = date_info(&mut date_cache, downloaddate.value(row_idx))?;
-            date_days.push(download.days);
-            days.push(download.day);
-            months.push(download.month);
-            years.push(download.year);
-            weeks.push(download.week);
-            weekyears.push(download.weekyear);
-        }
-
-        let page_batch = RecordBatch::try_new(
-            page_schema.clone(),
-            vec![
-                url_array.clone(),
-                size_array.clone(),
-                Arc::new(domains.finish()) as ArrayRef,
-                Arc::new(topleveldomains.finish()) as ArrayRef,
-                col(&batch, "serverversion")?.clone(),
-                Arc::new(servers.finish()) as ArrayRef,
-                Arc::new(Date32Array::from(validfrom_days)) as ArrayRef,
-            ],
+        let mut page_builder = BatchBuilder::new(page_schema.clone())?;
+        page_builder.set_column("url", batch.array_column("url")?.clone())?;
+        page_builder.set_column("size", batch.array_column("size")?.clone())?;
+        page_builder.set_str_values("domain", domains)?;
+        page_builder.set_str_values("topleveldomain", topleveldomains)?;
+        page_builder.set_column(
+            "serverversion",
+            batch.array_column("serverversion")?.clone(),
         )?;
-        let page_ids = pagedim.ensure(&page_batch)?;
-
-        let date_batch = RecordBatch::try_new(
-            date_schema.clone(),
-            vec![
-                Arc::new(Date32Array::from(date_days)) as ArrayRef,
-                Arc::new(Int32Array::from(days)) as ArrayRef,
-                Arc::new(Int32Array::from(months)) as ArrayRef,
-                Arc::new(Int32Array::from(years)) as ArrayRef,
-                Arc::new(Int32Array::from(weeks)) as ArrayRef,
-                Arc::new(Int32Array::from(weekyears)) as ArrayRef,
-            ],
+        page_builder.set_str_values("server", servers)?;
+        page_builder.set_date32_values(
+            "validfrom",
+            date_rows.iter().map(|(lastmod, _)| lastmod.days),
         )?;
-        let date_ids = datedim.ensure(&date_batch)?;
+        let page_ids = pagedim.ensure(&page_builder.finish()?)?;
 
-        let test_batch = RecordBatch::try_new(test_schema.clone(), vec![test_array.clone()])?;
-        let test_ids = testdim.lookup(&test_batch)?;
-
-        let fact_batch = RecordBatch::try_new(
-            fact_schema.clone(),
-            vec![
-                Arc::new(page_ids) as ArrayRef,
-                Arc::new(test_ids) as ArrayRef,
-                Arc::new(date_ids) as ArrayRef,
-                errors_array.clone(),
-            ],
+        let mut date_builder = BatchBuilder::new(date_schema.clone())?;
+        date_builder
+            .set_date32_values("date", date_rows.iter().map(|(_, download)| download.days))?;
+        date_builder.set_i32_values("day", date_rows.iter().map(|(_, download)| download.day))?;
+        date_builder.set_i32_values(
+            "month",
+            date_rows.iter().map(|(_, download)| download.month),
         )?;
-        facttbl.insert(fact_batch)?;
+        date_builder.set_i32_values("year", date_rows.iter().map(|(_, download)| download.year))?;
+        date_builder.set_i32_values("week", date_rows.iter().map(|(_, download)| download.week))?;
+        date_builder.set_i32_values(
+            "weekyear",
+            date_rows.iter().map(|(_, download)| download.weekyear),
+        )?;
+        let date_ids = datedim.ensure(&date_builder.finish()?)?;
+
+        let mut test_builder = BatchBuilder::new(test_schema.clone())?;
+        test_builder.set_column("testname", batch.array_column("test")?.clone())?;
+        let test_ids = testdim.lookup(&test_builder.finish()?)?;
+
+        let mut fact_builder = BatchBuilder::new(fact_schema.clone())?;
+        fact_builder.set_column("pageid", Arc::new(page_ids) as ArrayRef)?;
+        fact_builder.set_column("testid", Arc::new(test_ids) as ArrayRef)?;
+        fact_builder.set_column("dateid", Arc::new(date_ids) as ArrayRef)?;
+        fact_builder.set_column("errors", batch.array_column("errors")?.clone())?;
+        facttbl.insert(fact_builder.finish()?)?;
         Ok(())
     };
 

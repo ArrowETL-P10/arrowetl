@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod dimensions;
 pub mod facts;
 pub mod merge_join;
