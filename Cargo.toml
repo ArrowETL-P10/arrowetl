@@ -3,6 +3,10 @@ name = "arrowetl"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = [".", "python"]
+default-members = ["."]
+
 [dependencies]
 datafusion = "55.2"
 datafusion-table-providers-adbc = "0.15.1"

@@ -1,6 +1,7 @@
 # ArrowETL
 
 Arrow-native ETL in Rust, built on Apache Arrow and DataFusion.
+Python bindings are available in [`python/`](python/README.md).
 
 ## Overview
 

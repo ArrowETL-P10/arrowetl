@@ -1,0 +1,158 @@
+"""Run the example warehouse workflow with Polars transforms and ArrowETL loading."""
+
+import argparse
+import os
+from pathlib import Path
+
+import polars as pl
+import pyarrow as pa
+
+import arrowetl
+
+
+PAGE_SCHEMA = pa.schema(
+    [
+        ("url", pa.string(), False),
+        ("size", pa.int64(), False),
+        ("domain", pa.string(), False),
+        ("topleveldomain", pa.string(), False),
+        ("serverversion", pa.string(), False),
+        ("server", pa.string(), False),
+        ("validfrom", pa.date32(), False),
+    ]
+)
+
+DATE_SCHEMA = pa.schema(
+    [
+        ("date", pa.date32(), False),
+        ("day", pa.int32(), False),
+        ("month", pa.int32(), False),
+        ("year", pa.int32(), False),
+        ("week", pa.int32(), False),
+        ("weekyear", pa.int32(), False),
+    ]
+)
+
+TEST_SCHEMA = pa.schema([("testname", pa.string(), False)])
+
+FACT_SCHEMA = pa.schema(
+    [
+        ("pageid", pa.int64(), False),
+        ("testid", pa.int64(), False),
+        ("dateid", pa.int64(), False),
+        ("errors", pa.int64(), True),
+    ]
+)
+
+
+def postgres_uri() -> str:
+    host = os.environ.get("DW_HOST", "127.0.0.1")
+    port = os.environ.get("DW_PORT", "55433")
+    database = os.environ.get("DW_DATABASE", "pygrametl_dw")
+    user = os.environ.get("USERNAME") or os.environ.get("USER", "postgres")
+    return f"postgresql://{user}@{host}:{port}/{database}"
+
+
+def transform(data_dir: Path) -> pa.Table:
+    downloads = pl.scan_parquet(data_dir / "downloadlog.parquet").select(
+        ["localfile", "url", "serverversion", "size", "downloaddate", "lastmoddate"]
+    )
+    tests = pl.scan_parquet(data_dir / "testresults.parquet").select(
+        ["localfile", pl.col("test").alias("testname"), "errors"]
+    )
+
+    transformed = (
+        downloads.join(tests, on="localfile", how="inner")
+        .with_columns(
+            pl.col("url").str.split("/").list.get(-2).alias("domain"),
+            pl.col("serverversion").str.split("/").list.first().alias("server"),
+            pl.col("lastmoddate")
+            .str.strptime(pl.Date, "%Y-%m-%d")
+            .alias("validfrom"),
+            pl.col("downloaddate")
+            .str.strptime(pl.Date, "%Y-%m-%d")
+            .alias("date"),
+        )
+        .with_columns(
+            pl.col("domain").str.split(".").list.last().alias("topleveldomain"),
+            pl.col("date").dt.day().cast(pl.Int32).alias("day"),
+            pl.col("date").dt.month().cast(pl.Int32).alias("month"),
+            pl.col("date").dt.year().cast(pl.Int32).alias("year"),
+            pl.col("date").dt.week().cast(pl.Int32).alias("week"),
+            pl.col("date").dt.iso_year().cast(pl.Int32).alias("weekyear"),
+        )
+        # Match the sorted source order used by the Rust merge-join workflow.
+        .sort(["localfile", "testname"])
+        .collect()
+    )
+    return transformed.to_arrow()
+
+
+def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> None:
+    if sink_kind == "postgres":
+        sink = arrowetl.PostgresSink.connect(postgres_uri(), schema="pygrametlexa")
+    elif sink_kind == "csv":
+        output_dir.mkdir(parents=True, exist_ok=True)
+        sink = arrowetl.CsvSink(str(output_dir))
+    else:
+        raise ValueError(f"unsupported sink {sink_kind!r}")
+
+    page = arrowetl.SlowlyChangingDimension(
+        "page",
+        ["url"],
+        ["size", "domain", "topleveldomain", "serverversion", "server"],
+        "validfrom",
+        "validto",
+        "version",
+        PAGE_SCHEMA,
+        sink,
+        key="pageid",
+    )
+    dates = arrowetl.CachedDimension(
+        "date", ["date"], DATE_SCHEMA, sink, key="dateid"
+    )
+    tests = arrowetl.CachedDimension(
+        "test",
+        ["testname"],
+        TEST_SCHEMA,
+        sink,
+        key="testid",
+        default_id=-1,
+    )
+    facts = arrowetl.BulkFactTable("testresults", sink, batch_rows=250_000)
+
+    if sink_kind == "postgres":
+        dates.prefill_from(sink)
+        tests.prefill_from(sink)
+
+    table = transform(data_dir)
+    for batch in table.to_batches(max_chunksize=batch_size):
+        page_ids = page.ensure(batch)
+        date_ids = dates.ensure(batch)
+        test_ids = tests.lookup(batch)
+
+        fact_batch = pa.RecordBatch.from_arrays(
+            [page_ids, test_ids, date_ids, batch.column("errors")],
+            schema=FACT_SCHEMA,
+        )
+        facts.insert(fact_batch)
+
+    page.flush()
+    dates.flush()
+    tests.flush()
+    facts.flush()
+    sink.commit()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=Path("../data"))
+    parser.add_argument("--sink", choices=["postgres", "csv"], default="csv")
+    parser.add_argument("--output-dir", type=Path, default=Path("../output/python"))
+    parser.add_argument("--batch-size", type=int, default=8192)
+    args = parser.parse_args()
+    run(args.data_dir, args.sink, args.output_dir, args.batch_size)
+
+
+if __name__ == "__main__":
+    main()
