@@ -9,7 +9,7 @@ Python.
 
 ```bash
 cd python
-uv sync --extra dev
+uv sync
 uv run python -m pytest
 ```
 

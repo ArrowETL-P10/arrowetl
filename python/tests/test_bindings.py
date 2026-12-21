@@ -8,7 +8,7 @@ import arrowetl
 
 def test_csv_sink_cached_dimension_and_facts(tmp_path: Path):
     sink = arrowetl.CsvSink(str(tmp_path))
-    dim_schema = pa.schema([("testname", pa.string(), False)])
+    dim_schema = pa.schema([pa.field("testname", pa.string(), nullable=False)])
     dim = arrowetl.CachedDimension(
         "test",
         ["testname"],
@@ -34,8 +34,8 @@ def test_csv_sink_cached_dimension_and_facts(tmp_path: Path):
 
     fact_schema = pa.schema(
         [
-            ("testid", pa.int64(), False),
-            ("errors", pa.int64(), True),
+            pa.field("testid", pa.int64(), nullable=False),
+            pa.field("errors", pa.int64(), nullable=True),
         ]
     )
     facts = arrowetl.BulkFactTable("facts", sink, batch_rows=2)
@@ -56,9 +56,9 @@ def test_scd2_ensure_with_projected_columns(tmp_path: Path):
     sink = arrowetl.CsvSink(str(tmp_path))
     schema = pa.schema(
         [
-            ("url", pa.string(), False),
-            ("size", pa.int64(), False),
-            ("validfrom", pa.date32(), False),
+            pa.field("url", pa.string(), nullable=False),
+            pa.field("size", pa.int64(), nullable=False),
+            pa.field("validfrom", pa.date32(), nullable=False),
         ]
     )
     dim = arrowetl.SlowlyChangingDimension(
@@ -106,7 +106,7 @@ def test_scd2_ensure_with_projected_columns(tmp_path: Path):
 
 def test_memory_sink_runs_with_threaded_writer():
     sink = arrowetl.InMemorySink()
-    schema = pa.schema([("testname", pa.string(), False)])
+    schema = pa.schema([pa.field("testname", pa.string(), nullable=False)])
     dim = arrowetl.CachedDimension("test", ["testname"], schema, sink, key="testid")
     batch = pa.record_batch([pa.array(["t1"])], schema=schema)
 
@@ -117,7 +117,7 @@ def test_memory_sink_runs_with_threaded_writer():
 
 def test_errors_are_reported_as_arrowetl_error(tmp_path: Path):
     sink = arrowetl.CsvSink(str(tmp_path))
-    schema = pa.schema([("testname", pa.string(), False)])
+    schema = pa.schema([pa.field("testname", pa.string(), nullable=False)])
     dim = arrowetl.CachedDimension("test", ["testname"], schema, sink)
     batch = pa.record_batch([pa.array(["t1"])], names=["wrong_name"])
 

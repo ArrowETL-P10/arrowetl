@@ -9,9 +9,18 @@ description = "Python bindings for the ArrowETL Arrow-native ETL runtime"
 requires-python = ">=3.10"
 dependencies = ["pyarrow>=14"]
 
-[project.optional-dependencies]
-dev = ["maturin>=1.16,<2", "polars>=1.0", "pytest>=8"]
+[dependency-groups]
+dev = [
+    "maturin>=1.16,<2",
+    "polars>=1.0",
+    "pyarrow-stubs",
+    "pytest>=8",
+]
 
 [tool.maturin]
 module-name = "arrowetl"
 features = ["pyo3/extension-module"]
+
+[tool.basedpyright]
+allowedUntypedLibraries = ["polars", "pyarrow"]
+reportUnusedCallResult = "none"

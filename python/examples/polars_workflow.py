@@ -9,38 +9,37 @@ import pyarrow as pa
 
 import arrowetl
 
-
 PAGE_SCHEMA = pa.schema(
     [
-        ("url", pa.string(), False),
-        ("size", pa.int64(), False),
-        ("domain", pa.string(), False),
-        ("topleveldomain", pa.string(), False),
-        ("serverversion", pa.string(), False),
-        ("server", pa.string(), False),
-        ("validfrom", pa.date32(), False),
+        pa.field("url", pa.string(), nullable=False),
+        pa.field("size", pa.int64(), nullable=False),
+        pa.field("domain", pa.string(), nullable=False),
+        pa.field("topleveldomain", pa.string(), nullable=False),
+        pa.field("serverversion", pa.string(), nullable=False),
+        pa.field("server", pa.string(), nullable=False),
+        pa.field("validfrom", pa.date32(), nullable=False),
     ]
 )
 
 DATE_SCHEMA = pa.schema(
     [
-        ("date", pa.date32(), False),
-        ("day", pa.int32(), False),
-        ("month", pa.int32(), False),
-        ("year", pa.int32(), False),
-        ("week", pa.int32(), False),
-        ("weekyear", pa.int32(), False),
+        pa.field("date", pa.date32(), nullable=False),
+        pa.field("day", pa.int32(), nullable=False),
+        pa.field("month", pa.int32(), nullable=False),
+        pa.field("year", pa.int32(), nullable=False),
+        pa.field("week", pa.int32(), nullable=False),
+        pa.field("weekyear", pa.int32(), nullable=False),
     ]
 )
 
-TEST_SCHEMA = pa.schema([("testname", pa.string(), False)])
+TEST_SCHEMA = pa.schema([pa.field("testname", pa.string(), nullable=False)])
 
 FACT_SCHEMA = pa.schema(
     [
-        ("pageid", pa.int64(), False),
-        ("testid", pa.int64(), False),
-        ("dateid", pa.int64(), False),
-        ("errors", pa.int64(), True),
+        pa.field("pageid", pa.int64(), nullable=False),
+        pa.field("testid", pa.int64(), nullable=False),
+        pa.field("dateid", pa.int64(), nullable=False),
+        pa.field("errors", pa.int64(), nullable=True),
     ]
 )
 
@@ -62,18 +61,12 @@ def transform(data_dir: Path) -> pl.LazyFrame:
     )
 
     return (
-        downloads.join(
-            tests, on="localfile", how="inner", maintain_order="left"
-        )
+        downloads.join(tests, on="localfile", how="inner", maintain_order="left")
         .with_columns(
             pl.col("url").str.split("/").list.get(-2).alias("domain"),
             pl.col("serverversion").str.split("/").list.first().alias("server"),
-            pl.col("lastmoddate")
-            .str.strptime(pl.Date, "%Y-%m-%d")
-            .alias("validfrom"),
-            pl.col("downloaddate")
-            .str.strptime(pl.Date, "%Y-%m-%d")
-            .alias("date"),
+            pl.col("lastmoddate").str.strptime(pl.Date, "%Y-%m-%d").alias("validfrom"),
+            pl.col("downloaddate").str.strptime(pl.Date, "%Y-%m-%d").alias("date"),
         )
         .with_columns(
             pl.col("domain").str.split(".").list.last().alias("topleveldomain"),
@@ -109,9 +102,7 @@ def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> No
         sink,
         key="pageid",
     )
-    dates = arrowetl.CachedDimension(
-        "date", ["date"], DATE_SCHEMA, sink, key="dateid"
-    )
+    dates = arrowetl.CachedDimension("date", ["date"], DATE_SCHEMA, sink, key="dateid")
     tests = arrowetl.CachedDimension(
         "test",
         ["testname"],
@@ -149,15 +140,20 @@ def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> No
     sink.commit()
 
 
+class CliArgs(argparse.Namespace):
+    data_dir: Path = Path("../data")
+    sink: str = "csv"
+    output_dir: Path = Path("../output/python")
+    batch_size: int = 8192
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path("../data"))
-    parser.add_argument(
-        "--sink", choices=["postgres", "csv", "memory"], default="csv"
-    )
-    parser.add_argument("--output-dir", type=Path, default=Path("../output/python"))
-    parser.add_argument("--batch-size", type=int, default=8192)
-    args = parser.parse_args()
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--sink", choices=["postgres", "csv", "memory"])
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--batch-size", type=int)
+    args = parser.parse_args(namespace=CliArgs())
     run(args.data_dir, args.sink, args.output_dir, args.batch_size)
 
 
