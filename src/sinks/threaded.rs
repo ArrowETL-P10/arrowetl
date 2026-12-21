@@ -2,23 +2,15 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use datafusion::arrow::array::RecordBatch;
+use arrow::array::RecordBatch;
 
 use crate::table::Table;
 use crate::traits::{Result, Sink};
 
 enum Command {
-    Insert {
-        table: Table,
-        batch: RecordBatch,
-    },
-    UpdateValidTo {
-        table: Table,
-        batch: RecordBatch,
-    },
-    Commit {
-        reply: Sender<Result<()>>,
-    },
+    Insert { table: Table, batch: RecordBatch },
+    UpdateValidTo { table: Table, batch: RecordBatch },
+    Commit { reply: Sender<Result<()>> },
 }
 
 /// Sink wrapper that executes all sink operations on one dedicated writer thread.

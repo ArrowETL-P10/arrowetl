@@ -1,9 +1,9 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, Date32Array, Date32Builder, Int64Array, RecordBatch};
+use arrow::array::{Array, ArrayRef, Date32Array, Date32Builder, Int64Array, RecordBatch};
 
 use crate::traits::Result;
-use datafusion::common::HashMap;
 
 /// SQL/table identifiers used by the ETL are simple lowercase names.
 /// Reject anything else before interpolating into SQL or file paths.

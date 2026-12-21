@@ -5,19 +5,17 @@ use adbc_core::options::{
 };
 use adbc_core::{Connection, Database, Driver, LOAD_FLAG_DEFAULT, Optionable, Statement};
 use adbc_driver_manager::{ManagedConnection, ManagedDriver};
-use datafusion::arrow::array::RecordBatch;
-use datafusion::arrow::compute::concat_batches;
-use datafusion::arrow::datatypes::SchemaRef;
-use datafusion_table_providers_common::arrow_bridge;
+use arrow::array::RecordBatch;
+use arrow::compute::concat_batches;
+use arrow::datatypes::SchemaRef;
 
 use crate::traits::Result;
 use crate::util::is_identifier;
 
 /// Thin wrapper around one ADBC PostgreSQL connection.
 ///
-/// DataFusion uses Arrow 59 while the ADBC crates use Arrow 60. This wrapper
-/// converts batches through the Arrow C Data Interface and keeps ADBC statement
-/// setup in one place, so callers only deal with Arrow 59 `RecordBatch`es.
+/// ADBC statement setup lives here so callers only deal with Arrow
+/// `RecordBatch`es.
 pub(super) struct PostgresConnection {
     db_schema: String,
     conn: Mutex<ManagedConnection>,
@@ -78,11 +76,10 @@ impl PostgresConnection {
             let mut stmt = conn.new_statement()?;
             stmt.set_sql_query(sql)?;
             let reader = stmt.execute()?;
-            let schema = arrow_bridge::schema_ref_from_60(&reader.schema())?;
+            let schema = reader.schema();
             let mut batches = Vec::new();
             for batch in reader {
-                let batch = batch?;
-                batches.push(arrow_bridge::record_batch_from_60(&batch)?);
+                batches.push(batch?);
             }
             (schema, batches)
         };
@@ -96,7 +93,6 @@ impl PostgresConnection {
 
     /// Bulk-append an Arrow batch to `table` using the PostgreSQL COPY path.
     pub fn copy_append(&self, table: &str, batch: &RecordBatch) -> Result<()> {
-        let batch60 = arrow_bridge::record_batch_to_60(batch)?;
         let mut conn = self.lock()?;
         let mut stmt = conn.new_statement()?;
         stmt.set_option(OptionStatement::TargetTable, table.to_string().into())?;
@@ -105,7 +101,7 @@ impl PostgresConnection {
             self.db_schema.clone().into(),
         )?;
         stmt.set_option(OptionStatement::IngestMode, IngestMode::Append.into())?;
-        stmt.bind(batch60)?;
+        stmt.bind(batch.clone())?;
         stmt.execute_update()?;
         Ok(())
     }

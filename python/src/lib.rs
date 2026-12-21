@@ -9,10 +9,9 @@ use ::arrowetl::traits::{
     Dimension as DimensionTrait, DimensionReader, FactTable as FactTableTrait, Result as EtlResult,
     SCD2 as Scd2Trait, Sink,
 };
-use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch};
-use datafusion::arrow::compute::cast;
-use datafusion::arrow::datatypes::SchemaRef;
-use datafusion_table_providers_common::arrow_bridge;
+use arrow::array::{ArrayRef, Int64Array, RecordBatch};
+use arrow::compute::cast;
+use arrow::datatypes::SchemaRef;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
@@ -31,16 +30,12 @@ fn to_py_err(error: Box<dyn std::error::Error + Send + Sync>) -> PyErr {
 
 fn extract_batch(obj: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
     let py_batch: PyRecordBatch = obj.extract()?;
-    let batch60 = py_batch.into_inner();
-    arrow_bridge::record_batch_from_60(&batch60)
-        .map_err(|error| ArrowEtlError::new_err(error.to_string()))
+    Ok(py_batch.into_inner())
 }
 
 fn extract_schema(obj: &Bound<'_, PyAny>) -> PyResult<SchemaRef> {
     let py_schema: PySchema = obj.extract()?;
-    let schema60 = py_schema.into_inner();
-    arrow_bridge::schema_ref_from_60(&schema60)
-        .map_err(|error| ArrowEtlError::new_err(error.to_string()))
+    Ok(py_schema.into_inner())
 }
 
 /// Select the columns needed by a dimension from a wider transformed batch.
@@ -60,9 +55,7 @@ fn project_to_schema(batch: RecordBatch, schema: &SchemaRef) -> EtlResult<Record
 
 fn export_int64_array<'py>(py: Python<'py>, keys: Int64Array) -> PyResult<Bound<'py, PyAny>> {
     let array: ArrayRef = Arc::new(keys);
-    let array60 = arrow_bridge::array_to_60(array.as_ref())
-        .map_err(|error| ArrowEtlError::new_err(error.to_string()))?;
-    let py_array = Bound::new(py, PyArray::from_array_ref(array60))?;
+    let py_array = Bound::new(py, PyArray::from_array_ref(array))?;
     let pyarrow = py.import("pyarrow")?;
     let result = pyarrow.getattr("array")?.call1((py_array,))?;
     Ok(result)

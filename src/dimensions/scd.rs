@@ -1,16 +1,14 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-use datafusion::{
-    arrow::{
-        array::{
-            Array, ArrayRef, Date32Array, Date32Builder, Int64Array, Int64Builder, RecordBatch,
-            UInt32Array,
-        },
-        compute::take,
-        datatypes::{DataType, Field, Schema},
-        row::{RowConverter, SortField},
+use arrow::{
+    array::{
+        Array, ArrayRef, Date32Array, Date32Builder, Int64Array, Int64Builder, RecordBatch,
+        UInt32Array,
     },
-    common::HashMap,
+    compute::take,
+    datatypes::{DataType, Field, Schema},
+    row::{RowConverter, SortField},
 };
 
 use crate::table::Table;
@@ -385,7 +383,7 @@ impl SCD2 for SlowlyChangingDimension {
 mod tests {
     use super::*;
     use crate::sinks::InMemorySink;
-    use datafusion::arrow::array::{Array, StringArray};
+    use arrow::array::{Array, StringArray};
 
     fn test_schema() -> Arc<Schema> {
         Arc::new(Schema::new(vec![

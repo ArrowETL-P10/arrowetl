@@ -3,9 +3,9 @@ mod connection;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use datafusion::arrow::array::RecordBatch;
-use datafusion::arrow::compute::{cast, concat_batches};
-use datafusion::arrow::datatypes::SchemaRef;
+use arrow::array::RecordBatch;
+use arrow::compute::{cast, concat_batches};
+use arrow::datatypes::SchemaRef;
 
 use self::connection::PostgresConnection;
 use crate::table::Table;

@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use datafusion::arrow::array::RecordBatch;
+use arrow::array::RecordBatch;
 
 use crate::table::Table;
 use crate::traits::{FactTable, Result, Sink};

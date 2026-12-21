@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use arrowetl::facts::BulkFactTable;
-use arrowetl::merge_join::{MergeJoinSpec, merge_join};
 use arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink, ThreadedSink};
 use arrowetl::traits::{Dimension, DimensionReader, FactTable, Result, SCD2, Sink};
 use chrono::{Datelike, NaiveDate};
@@ -93,7 +92,10 @@ fn normalize_string_columns(batch: &RecordBatch) -> Result<RecordBatch> {
     if !changed {
         return Ok(batch.clone());
     }
-    Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?)
+    Ok(RecordBatch::try_new(
+        Arc::new(Schema::new(fields)),
+        columns,
+    )?)
 }
 
 fn postgres_config_from_env() -> PostgresConfig {
@@ -111,8 +113,7 @@ fn postgres_config_from_env() -> PostgresConfig {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config =
-        SessionConfig::new().set_usize("datafusion.execution.target_partitions", 1);
+    let config = SessionConfig::new().set_usize("datafusion.execution.target_partitions", 1);
     let ctx = SessionContext::new_with_config(config);
 
     ctx.register_parquet(
@@ -225,26 +226,32 @@ async fn main() -> Result<()> {
     ]));
     let facttbl = BulkFactTable::new("testresults", sink.clone(), 250_000);
 
-    let left_df = ctx
+    let joined_df = ctx
         .sql(
             "SELECT d.localfile, d.url, d.serverversion, d.size, \
-                    d.downloaddate, d.lastmoddate \
-             FROM downloadlog d",
+                    d.downloaddate, d.lastmoddate, t.test, t.errors \
+             FROM downloadlog d \
+             JOIN testresults t ON d.localfile = t.localfile",
         )
         .await?;
-    let right_df = ctx
-        .sql(
-            "SELECT t.localfile, t.test, t.errors \
-             FROM testresults t",
-        )
-        .await?;
-    let left_stream = left_df.execute_stream().await?;
-    let right_stream = right_df.execute_stream().await?;
+    let mut joined_stream = joined_df.execute_stream().await?;
     let mut date_cache: HashMap<String, DateInfo> = HashMap::new();
 
     let mut process_batch = |batch_ref: &RecordBatch| -> Result<()> {
         let batch = normalize_string_columns(batch_ref)?;
-        let batch = batch.project(&[1, 2, 3, 4, 5, 7, 8])?;
+        let projection = [
+            "url",
+            "serverversion",
+            "size",
+            "downloaddate",
+            "lastmoddate",
+            "test",
+            "errors",
+        ]
+        .iter()
+        .map(|name| batch.schema().index_of(name))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+        let batch = batch.project(&projection)?;
         let num_rows = batch.num_rows();
         if num_rows == 0 {
             return Ok(());
@@ -340,24 +347,7 @@ async fn main() -> Result<()> {
         Ok(())
     };
 
-    let join_spec = MergeJoinSpec::inner(["localfile"], ["localfile"]);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut joined = match merge_join(left_stream, right_stream, &join_spec) {
-            Ok(joined) => joined,
-            Err(error) => {
-                let _ = tx.send(Err(error));
-                return;
-            }
-        };
-        while let Some(batch) = joined.next().await {
-            let failed = batch.is_err();
-            if tx.send(batch).is_err() || failed {
-                break;
-            }
-        }
-    });
-    while let Some(batch) = rx.recv().await {
+    while let Some(batch) = joined_stream.next().await {
         let batch = batch?;
         process_batch(&batch)?;
     }

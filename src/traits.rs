@@ -1,5 +1,5 @@
-use datafusion::arrow::array::Int64Array;
-use datafusion::arrow::record_batch::RecordBatch;
+use arrow::array::Int64Array;
+use arrow::record_batch::RecordBatch;
 
 use crate::table::Table;
 

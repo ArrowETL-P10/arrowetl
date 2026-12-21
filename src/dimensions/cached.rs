@@ -1,13 +1,11 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-use datafusion::{
-    arrow::{
-        array::{Array, ArrayRef, Int64Array, Int64Builder, RecordBatch, UInt32Array},
-        compute::take,
-        datatypes::{DataType, Field, Schema},
-        row::{RowConverter, SortField},
-    },
-    common::HashMap,
+use arrow::{
+    array::{Array, ArrayRef, Int64Array, Int64Builder, RecordBatch, UInt32Array},
+    compute::take,
+    datatypes::{DataType, Field, Schema},
+    row::{RowConverter, SortField},
 };
 
 use crate::table::Table;
@@ -247,7 +245,7 @@ mod tests {
     use crate::sinks::InMemorySink;
 
     use super::*;
-    use datafusion::arrow::array::{Array, StringArray};
+    use arrow::array::{Array, StringArray};
 
     fn test_schema() -> Arc<Schema> {
         Arc::new(Schema::new(vec![

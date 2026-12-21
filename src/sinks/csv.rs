@@ -4,9 +4,9 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use arrow::array::{Array, Date32Array, Int64Array, RecordBatch};
 use arrow_csv::Writer;
-use datafusion::arrow::array::{Array, Date32Array, Int64Array, RecordBatch};
-use datafusion::common::HashMap as ArrowHashMap;
+use std::collections::HashMap as ArrowHashMap;
 
 use crate::table::Table;
 use crate::traits::{Result, Sink};
@@ -188,8 +188,8 @@ fn finalize_batches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
-    use datafusion::arrow::datatypes::{Field, Schema};
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::datatypes::{Field, Schema};
     use std::sync::Arc;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -200,8 +200,8 @@ mod tests {
 
     fn batch() -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![
-            Field::new("id", datafusion::arrow::datatypes::DataType::Int64, false),
-            Field::new("name", datafusion::arrow::datatypes::DataType::Utf8, false),
+            Field::new("id", arrow::datatypes::DataType::Int64, false),
+            Field::new("name", arrow::datatypes::DataType::Utf8, false),
         ]));
         RecordBatch::try_new(
             schema,
@@ -233,18 +233,11 @@ mod tests {
         let table = Table::buffered("page");
 
         let schema = Arc::new(Schema::new(vec![
-            Field::new("id", datafusion::arrow::datatypes::DataType::Int64, false),
-            Field::new("name", datafusion::arrow::datatypes::DataType::Utf8, false),
-            Field::new(
-                "validto",
-                datafusion::arrow::datatypes::DataType::Date32,
-                true,
-            ),
+            Field::new("id", arrow::datatypes::DataType::Int64, false),
+            Field::new("name", arrow::datatypes::DataType::Utf8, false),
+            Field::new("validto", arrow::datatypes::DataType::Date32, true),
         ]));
-        let nulls = datafusion::arrow::array::new_null_array(
-            &datafusion::arrow::datatypes::DataType::Date32,
-            2,
-        );
+        let nulls = arrow::array::new_null_array(&arrow::datatypes::DataType::Date32, 2);
         let rows = RecordBatch::try_new(
             schema.clone(),
             vec![
@@ -258,12 +251,8 @@ mod tests {
 
         let update = RecordBatch::try_new(
             Arc::new(Schema::new(vec![
-                Field::new("id", datafusion::arrow::datatypes::DataType::Int64, false),
-                Field::new(
-                    "validto",
-                    datafusion::arrow::datatypes::DataType::Date32,
-                    true,
-                ),
+                Field::new("id", arrow::datatypes::DataType::Int64, false),
+                Field::new("validto", arrow::datatypes::DataType::Date32, true),
             ])),
             vec![
                 Arc::new(Int64Array::from(vec![1])) as ArrayRef,

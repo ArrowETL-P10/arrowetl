@@ -2,8 +2,8 @@ use std::{collections::HashMap, sync::Mutex};
 
 use crate::table::Table;
 use crate::traits::{Result, Sink};
-use datafusion::arrow::array::{Array, Date32Array, Int64Array, RecordBatch};
-use datafusion::arrow::compute::concat_batches;
+use arrow::array::{Array, Date32Array, Int64Array, RecordBatch};
+use arrow::compute::concat_batches;
 
 pub struct InMemorySink {
     tables: Mutex<HashMap<String, Vec<RecordBatch>>>,

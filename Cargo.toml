@@ -8,12 +8,13 @@ members = [".", "python"]
 default-members = ["."]
 
 [dependencies]
-datafusion = "55.2"
-datafusion-table-providers-adbc = "0.15.1"
-datafusion-table-providers-common = "0.15.1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+arrow = "60"
+arrow-csv = "60"
 adbc_core = "0.25.0"
 adbc_driver_manager = "0.25.0"
+
+[dev-dependencies]
 chrono = "0.4"
+datafusion = "56.0"
 futures = "0.3"
-arrow-csv = "59.3.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
