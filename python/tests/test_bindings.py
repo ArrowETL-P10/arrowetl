@@ -104,6 +104,17 @@ def test_scd2_ensure_with_projected_columns(tmp_path: Path):
     )
 
 
+def test_memory_sink_runs_with_threaded_writer():
+    sink = arrowetl.InMemorySink()
+    schema = pa.schema([("testname", pa.string(), False)])
+    dim = arrowetl.CachedDimension("test", ["testname"], schema, sink, key="testid")
+    batch = pa.record_batch([pa.array(["t1"])], schema=schema)
+
+    assert dim.ensure(batch).to_pylist() == [1]
+    dim.flush()
+    sink.commit()
+
+
 def test_errors_are_reported_as_arrowetl_error(tmp_path: Path):
     sink = arrowetl.CsvSink(str(tmp_path))
     schema = pa.schema([("testname", pa.string(), False)])

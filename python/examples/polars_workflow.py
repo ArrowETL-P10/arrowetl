@@ -53,7 +53,7 @@ def postgres_uri() -> str:
     return f"postgresql://{user}@{host}:{port}/{database}"
 
 
-def transform(data_dir: Path) -> pa.Table:
+def transform(data_dir: Path) -> pl.LazyFrame:
     downloads = pl.scan_parquet(data_dir / "downloadlog.parquet").select(
         ["localfile", "url", "serverversion", "size", "downloaddate", "lastmoddate"]
     )
@@ -61,8 +61,10 @@ def transform(data_dir: Path) -> pa.Table:
         ["localfile", pl.col("test").alias("testname"), "errors"]
     )
 
-    transformed = (
-        downloads.join(tests, on="localfile", how="inner")
+    return (
+        downloads.join(
+            tests, on="localfile", how="inner", maintain_order="left"
+        )
         .with_columns(
             pl.col("url").str.split("/").list.get(-2).alias("domain"),
             pl.col("serverversion").str.split("/").list.first().alias("server"),
@@ -81,11 +83,8 @@ def transform(data_dir: Path) -> pa.Table:
             pl.col("date").dt.week().cast(pl.Int32).alias("week"),
             pl.col("date").dt.iso_year().cast(pl.Int32).alias("weekyear"),
         )
-        # Match the sorted source order used by the Rust merge-join workflow.
-        .sort(["localfile", "testname"])
-        .collect()
+        .drop(["localfile", "downloaddate", "lastmoddate"])
     )
-    return transformed.to_arrow()
 
 
 def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> None:
@@ -94,6 +93,8 @@ def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> No
     elif sink_kind == "csv":
         output_dir.mkdir(parents=True, exist_ok=True)
         sink = arrowetl.CsvSink(str(output_dir))
+    elif sink_kind == "memory":
+        sink = arrowetl.InMemorySink()
     else:
         raise ValueError(f"unsupported sink {sink_kind!r}")
 
@@ -125,17 +126,21 @@ def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> No
         dates.prefill_from(sink)
         tests.prefill_from(sink)
 
-    table = transform(data_dir)
-    for batch in table.to_batches(max_chunksize=batch_size):
-        page_ids = page.ensure(batch)
-        date_ids = dates.ensure(batch)
-        test_ids = tests.lookup(batch)
+    for frame in transform(data_dir).collect_batches(
+        chunk_size=batch_size,
+        maintain_order=True,
+        engine="streaming",
+    ):
+        for batch in frame.to_arrow().to_batches():
+            page_ids = page.ensure(batch)
+            date_ids = dates.ensure(batch)
+            test_ids = tests.lookup(batch)
 
-        fact_batch = pa.RecordBatch.from_arrays(
-            [page_ids, test_ids, date_ids, batch.column("errors")],
-            schema=FACT_SCHEMA,
-        )
-        facts.insert(fact_batch)
+            fact_batch = pa.RecordBatch.from_arrays(
+                [page_ids, test_ids, date_ids, batch.column("errors")],
+                schema=FACT_SCHEMA,
+            )
+            facts.insert(fact_batch)
 
     page.flush()
     dates.flush()
@@ -147,7 +152,9 @@ def run(data_dir: Path, sink_kind: str, output_dir: Path, batch_size: int) -> No
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("../data"))
-    parser.add_argument("--sink", choices=["postgres", "csv"], default="csv")
+    parser.add_argument(
+        "--sink", choices=["postgres", "csv", "memory"], default="csv"
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("../output/python"))
     parser.add_argument("--batch-size", type=int, default=8192)
     args = parser.parse_args()

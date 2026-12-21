@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ::arrowetl::dimensions::{CachedDimension, SlowlyChangingDimension};
 use ::arrowetl::facts::BulkFactTable;
-use ::arrowetl::sinks::{CsvSink, PostgresConfig, PostgresSink, ThreadedSink};
+use ::arrowetl::sinks::{CsvSink, InMemorySink, PostgresConfig, PostgresSink, ThreadedSink};
 use ::arrowetl::traits::{
     Dimension as DimensionTrait, DimensionReader, FactTable as FactTableTrait, Result as EtlResult,
     SCD2 as Scd2Trait, Sink,
@@ -67,6 +67,11 @@ fn export_int64_array<'py>(py: Python<'py>, keys: Int64Array) -> PyResult<Bound<
     Ok(result)
 }
 
+fn wrap_threaded_sink(base: Arc<dyn Sink>) -> PyResult<Arc<dyn Sink>> {
+    let threaded = ThreadedSink::new(base).map_err(to_py_err)?;
+    Ok(Arc::new(threaded))
+}
+
 fn extract_sink(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<(Arc<dyn Sink>, Option<Arc<dyn DimensionReader>>)> {
@@ -79,8 +84,12 @@ fn extract_sink(
         let csv = csv.borrow();
         return Ok((csv.sink.clone(), None));
     }
+    if let Ok(memory) = obj.cast::<PyInMemorySink>() {
+        let memory = memory.borrow();
+        return Ok((memory.sink.clone(), None));
+    }
     Err(PyTypeError::new_err(
-        "expected a PostgresSink or CsvSink instance",
+        "expected a PostgresSink, CsvSink, or InMemorySink instance",
     ))
 }
 
@@ -98,10 +107,9 @@ impl PyPostgresSink {
         let base =
             Arc::new(PostgresSink::connect(PostgresConfig::new(uri, schema)).map_err(to_py_err)?);
         let base_sink: Arc<dyn Sink> = base.clone();
-        let threaded = Arc::new(ThreadedSink::new(base_sink).map_err(to_py_err)?);
         Ok(Self {
             base,
-            sink: threaded,
+            sink: wrap_threaded_sink(base_sink)?,
         })
     }
 
@@ -123,11 +131,35 @@ impl PyCsvSink {
     fn new(directory: String) -> PyResult<Self> {
         let base = Arc::new(CsvSink::new(Path::new(&directory)).map_err(to_py_err)?);
         let base_sink: Arc<dyn Sink> = base;
-        let threaded = Arc::new(ThreadedSink::new(base_sink).map_err(to_py_err)?);
-        Ok(Self { sink: threaded })
+        Ok(Self {
+            sink: wrap_threaded_sink(base_sink)?,
+        })
     }
 
     /// Commit/flush all queued writes to the CSV files.
+    fn commit(&self, py: Python<'_>) -> PyResult<()> {
+        let sink = self.sink.clone();
+        py.detach(move || sink.commit()).map_err(to_py_err)
+    }
+}
+
+#[pyclass(name = "InMemorySink")]
+struct PyInMemorySink {
+    sink: Arc<dyn Sink>,
+}
+
+#[pymethods]
+impl PyInMemorySink {
+    #[new]
+    fn new() -> PyResult<Self> {
+        let base = Arc::new(InMemorySink::new());
+        let base_sink: Arc<dyn Sink> = base;
+        Ok(Self {
+            sink: wrap_threaded_sink(base_sink)?,
+        })
+    }
+
+    /// Wait for all queued writes to finish.
     fn commit(&self, py: Python<'_>) -> PyResult<()> {
         let sink = self.sink.clone();
         py.detach(move || sink.commit()).map_err(to_py_err)
@@ -312,6 +344,7 @@ fn arrowetl_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ArrowEtlError", m.py().get_type::<ArrowEtlError>())?;
     m.add_class::<PyPostgresSink>()?;
     m.add_class::<PyCsvSink>()?;
+    m.add_class::<PyInMemorySink>()?;
     m.add_class::<PyCachedDimension>()?;
     m.add_class::<PySlowlyChangingDimension>()?;
     m.add_class::<PyBulkFactTable>()?;

@@ -41,6 +41,7 @@ Run the full Polars workflow against the generated Parquet inputs:
 
 ```bash
 .venv/bin/python examples/polars_workflow.py --sink csv --output-dir /tmp/arrowetl-csv
+.venv/bin/python examples/polars_workflow.py --sink memory
 .venv/bin/python examples/polars_workflow.py --sink postgres
 ```
 
@@ -48,6 +49,7 @@ Run the full Polars workflow against the generated Parquet inputs:
 
 - `PostgresSink.connect(uri, schema="pygrametlexa")`
 - `CsvSink(directory)`
+- `InMemorySink()`
 - `CachedDimension(name, lookup_cols, schema, sink, *, key=None, default_id=None)`
   - `lookup(batch)`, `insert(batch)`, `ensure(batch)` return a PyArrow `Int64Array`
   - `flush()`, `prefill(batch)`, `prefill_from(sink)`
